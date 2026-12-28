@@ -22,12 +22,12 @@ def _parse_date(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def _fetch_published_builds(repo: str, net: NetworkManager) -> dict[str, str]:
-    """Return the newest Obtainium-visible successful build timestamp per brand.
+def _fetch_published_builds(repo: str, net: NetworkManager, dev_brands: set[str] | None = None) -> dict[str, str]:
+    """Return the newest published build timestamp per configured release channel.
 
-    Drafts and prereleases are intentionally ignored. A daily build should only use a
-    release as its patch baseline if normal Obtainium clients can see that release.
-    We also choose the newest timestamp explicitly instead of trusting GitHub API order.
+    Drafts never count. Published prereleases count only for explicitly configured
+    dev brands, whose builds are themselves published as prereleases.
+    Choose the newest timestamp explicitly instead of trusting GitHub API order.
     """
     newest_by_brand: dict[str, str] = {}
 
@@ -46,7 +46,7 @@ def _fetch_published_builds(repo: str, net: NetworkManager) -> dict[str, str]:
             break
 
         for rel in releases:
-            if rel.get("draft") or rel.get("prerelease"):
+            if rel.get("draft"):
                 continue
             if not any(asset.get("name", "").endswith(".apk") for asset in rel.get("assets", [])):
                 continue
@@ -54,7 +54,7 @@ def _fetch_published_builds(repo: str, net: NetworkManager) -> dict[str, str]:
             published_at = rel.get("published_at") or ""
             tag = rel.get("tag_name", "")
             brand = tag.split("-", 1)[1] if "-" in tag else ""
-            if not brand or not published_at:
+            if not brand or not published_at or (rel.get("prerelease") and brand not in (dev_brands or set())):
                 continue
 
             previous = newest_by_brand.get(brand)
@@ -79,19 +79,17 @@ def main() -> None:
 
     entries = [entry for entry in _load_entries() if entry.enabled]
     patches_by_brand: dict[str, str] = {}
-    entries_by_brand: dict[str, list] = {}
     dev_brands: set[str] = set()
 
     for entry in entries:
         brand = entry.brand.lower()
-        entries_by_brand.setdefault(brand, []).append(entry)
         if brand not in patches_by_brand:
             patches_by_brand[brand] = next(iter(entry.patches), "")
         if any(spec["version"] == "dev" for spec in entry.patches.values()):
             dev_brands.add(brand)
 
     with NetworkManager() as net:
-        published_builds = _fetch_published_builds(repo, net)
+        published_builds = _fetch_published_builds(repo, net, dev_brands)
         brands_to_build: list[str] = []
 
         for brand, patches_source in patches_by_brand.items():
@@ -99,7 +97,7 @@ def main() -> None:
                 continue
 
             try:
-                changelog_text, upstream_date = fetch_latest_release_info(
+                _, upstream_date = fetch_latest_release_info(
                     patches_source,
                     net,
                     version="dev" if brand in dev_brands else "latest",
@@ -120,13 +118,10 @@ def main() -> None:
             if not upstream_date or _parse_date(upstream_date) <= _parse_date(our_date):
                 continue
 
-            changelog_lower = changelog_text.lower()
-            for app in entries_by_brand.get(brand, []):
-                if not app.changelog_keywords or any(
-                    keyword in changelog_lower for keyword in app.changelog_keywords
-                ):
-                    brands_to_build.append(brand)
-                    break
+            # A newer bundle may contain relevant fixes from intermediate releases
+            # or shared code changes that never mention an app in its latest notes.
+            # Rebuild the enabled brand once rather than silently missing a fix.
+            brands_to_build.append(brand)
 
     print(json.dumps(brands_to_build))
 

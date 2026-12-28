@@ -121,6 +121,38 @@ class HardeningTests(unittest.TestCase):
         names = watcher._release_asset_names("owner/repo", FakeNet(releases))
         self.assertEqual(names, ["example-morphe-v1.2.5-all.apk"])
 
+    def test_dev_baseline_includes_published_dev_only_for_configured_brand(self):
+        releases = [
+            {"tag_name": "26.12.10-morphe", "draft": False, "prerelease": True, "published_at": "2026-12-10T00:00:00Z", "assets": [{"name": "example-morphe-v2-all.apk"}]},
+            {"tag_name": "26.12.11-piko", "draft": False, "prerelease": True, "published_at": "2026-12-11T00:00:00Z", "assets": [{"name": "example-piko-v3-all.apk"}]},
+            {"tag_name": "26.12.09-morphe", "draft": False, "prerelease": False, "published_at": "2026-12-09T00:00:00Z", "assets": [{"name": "example-morphe-v1-all.apk"}]},
+            {"tag_name": "26.12.12-morphe", "draft": True, "prerelease": False, "published_at": None, "assets": [{"name": "example-morphe-v4-all.apk"}]},
+        ]
+        self.assertEqual(watcher._release_asset_names("owner/repo", FakeNet(releases), {"morphe"}), ["example-morphe-v2-all.apk", "example-morphe-v1-all.apk"])
+        self.assertEqual(patch_watcher._fetch_published_builds("owner/repo", FakeNet(releases), {"morphe"}), {"morphe": "2026-12-10T00:00:00Z"})
+
+    def test_dev_watcher_matches_highest_downloadable_release(self):
+        releases = [
+            {"tag_name": "v2.0.0-dev.2", "body": "older", "published_at": "2026-12-11T00:00:00Z"},
+            {"tag_name": "v2.0.0-dev.10", "body": "newer", "published_at": "2026-12-10T00:00:00Z"},
+            {"tag_name": "v3.0.0", "draft": True, "body": "not public"},
+        ]
+        self.assertEqual(fetch_latest_release_info("github:example/patches", FakeNet(releases), "dev"), ("newer", "2026-12-10T00:00:00Z"))
+
+    def test_scheduled_patch_updates_do_not_filter_latest_changelog(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertNotIn("filter_changelog: (($patches | index($brand)) != null)", workflow)
+        from dataclasses import replace
+        entry = replace(_entry(), changelog_keywords=["Example"])
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo"}), \
+             patch.object(patch_watcher, "_load_entries", return_value=[entry]), \
+             patch.object(patch_watcher, "NetworkManager"), \
+             patch.object(patch_watcher, "_fetch_published_builds", return_value={"morphe": "2026-12-01T00:00:00Z"}), \
+             patch.object(patch_watcher, "fetch_latest_release_info", return_value=("Shared fixes", "2026-12-20T00:00:00Z")), \
+             patch("builtins.print") as output:
+            patch_watcher.main()
+            output.assert_called_once_with('["morphe"]')
+
     def test_watcher_treats_builder_discovery_errors_as_transient_only(self):
         self.assertIn(watcher.BuilderError, watcher._EXPECTED_TRANSIENT_ERRORS)
         self.assertNotIn(TypeError, watcher._EXPECTED_TRANSIENT_ERRORS)

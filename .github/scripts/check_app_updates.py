@@ -36,13 +36,12 @@ def _expected_arches(arch: str) -> tuple[str, ...]:
     return ("arm64-v8a", "armeabi-v7a") if arch == "both" else (arch,)
 
 
-def _release_asset_names(repo: str, net: NetworkManager) -> list[str]:
-    """Return APK asset names visible to the normal Obtainium configuration.
+def _release_asset_names(repo: str, net: NetworkManager, dev_brands: set[str] | None = None) -> list[str]:
+    """Return APK names from the configured published release channels, newest first.
 
-    The updater ignores drafts and prereleases, so hidden release assets must not count
-    as an installed/built baseline. Otherwise a draft can suppress the next public build.
+    Drafts never count and only explicitly configured dev brands accept prereleases.
     """
-    names: list[str] = []
+    published: list[tuple[str, list[str]]] = []
     for page in range(1, MAX_RELEASE_PAGES + 1):
         raw = net.get(
             f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}",
@@ -50,16 +49,17 @@ def _release_asset_names(repo: str, net: NetworkManager) -> list[str]:
         )
         releases = json.loads(raw)
         for release in releases:
-            if release.get("draft") or release.get("prerelease"):
+            brand = release.get("tag_name", "").partition("-")[2].lower()
+            if release.get("draft") or (release.get("prerelease") and brand not in (dev_brands or set())):
                 continue
-            names.extend(
+            published.append((release.get("published_at") or "", [
                 asset.get("name", "")
                 for asset in release.get("assets", [])
                 if asset.get("name", "").endswith(".apk")
-            )
+            ]))
         if len(releases) < 100:
             break
-    return names
+    return [name for _, names in sorted(published, key=lambda item: item[0], reverse=True) for name in names]
 
 
 def _built_version(asset_names: list[str], app_name: str, brand: str, arch: str) -> str | None:
@@ -139,7 +139,8 @@ def main() -> int:
     with contextlib.redirect_stdout(sys.stderr):
         with NetworkManager() as net:
             try:
-                asset_names = _release_asset_names(repo, net)
+                dev_brands = {entry.brand.lower() for entry in entries if any(spec["version"] == "dev" for spec in entry.patches.values())}
+                asset_names = _release_asset_names(repo, net, dev_brands)
             except _EXPECTED_TRANSIENT_ERRORS as exc:
                 print(f"App-version watcher: could not read our releases: {exc}", file=sys.stderr)
                 print("{}", file=json_stdout)

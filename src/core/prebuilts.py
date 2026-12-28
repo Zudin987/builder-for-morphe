@@ -78,9 +78,10 @@ def fetch_latest_release_info(src: str, net: NetworkManager, version: str = "lat
         release = _read_release_json(src, f"{api_url}/permalink/latest", net)
         return release.get("description", "") or "", release.get("released_at", "") or ""
     if version == "dev":
-        limit = "limit=1" if src.startswith("forgejo:") else "per_page=1"
+        limit = "limit=30" if src.startswith("forgejo:") else "per_page=30"
         releases = _read_release_json(src, f"{api_url}?{limit}", net)
-        release = releases[0] if releases else {}
+        candidates = [r for r in releases if r.get("tag_name") and not r.get("draft")]
+        release = max(candidates, key=lambda r: _ver_key(r["tag_name"])) if candidates else {}
     else:
         release = _read_release_json(src, f"{api_url}/latest", net)
     return release.get("body", "") or "", release.get("published_at", "") or ""
@@ -168,7 +169,7 @@ def _fetch_single_asset(src: str, tag: str, ver: str, ext: str, cl_dir: Path, ne
     release = None
     if ver == "dev":
         releases = _read_release_json(src, base_url, net)
-        ver = get_highest_ver([r["tag_name"] for r in releases if r.get("tag_name")])
+        ver = get_highest_ver([r["tag_name"] for r in releases if r.get("tag_name") and not r.get("draft")])
     elif ver == "latest":
         latest_url = f"{base_url}/permalink/latest" if gitlab else f"{base_url}/latest"
         release = _read_release_json(src, latest_url, net)
