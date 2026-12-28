@@ -123,7 +123,8 @@ jobs:
             ')"
           else
             # Scheduled runs rebuild only compatible app versions detected by
-            # the patch-source and app-version watchers.
+            # the patch-source and app-version watchers. A newer bundle rebuilds its
+            # enabled apps; the latest changelog alone can omit intermediate fixes.
             PATCH_BRANDS="$(uv run python .github/scripts/check_patch_updates.py)"
             APP_UPDATES="$(uv run python .github/scripts/check_app_updates.py)"
             MATRIX="$(jq -cn \
@@ -133,7 +134,7 @@ jobs:
                | map(. as $brand | {
                    patch_source: $brand,
                    build_patch_apps: (($patches | index($brand)) != null),
-                   filter_changelog: (($patches | index($brand)) != null),
+                   filter_changelog: false,
                    target_apps: ($apps[$brand] // [])
                  })')"
           fi
